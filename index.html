@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Behavioral-Based Multi-Layered Authentication System</title>
+
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style2.css" />
+</head>
+<body>
+  <div class="page-wrap">
+    <div class="card">
+
+
+      <!-- Header with shield icon (H3-style layout) -->
+      <header class="card-header">
+        <div class="logo">
+          <!-- Simple shield icon using SVG -->
+          <svg viewBox="0 0 24 24" class="logo-icon" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M12 2L5 5v6c0 5.25 3.5 10 7 11 3.5-1 7-5.75 7-11V5l-7-3z"
+            />
+          </svg>
+        </div>
+        <div class="header-text">
+          <h1>Behavioral-Based Multi-Layered Authentication System</h1>
+          <p>Upload a test dataset, compare thresholds, and classify the session as a legitimate user or intruder.</p>
+        </div>
+      </header>
+
+
+      <!-- Upload section -->
+      <section class="section">
+        <h2>Enter the Test Dataset</h2>
+        <p class="section-subtitle">Select the CSV file from your local system and run the verification model.</p>
+
+
+        <div class="file-row">
+          <input id="fileInput" name="file" type="file" accept=".csv" />
+        </div>
+
+
+        <button id="runButton" class="run-button">Run Verification</button>
+      </section>
+
+
+      <!-- Threshold comparison -->
+      <section class="section thresholds">
+        <div class="threshold-col">
+          <div class="threshold-label training">Training Model Threshold</div>
+          <div class="threshold-caption">AE<sub>train</sub></div>
+          <div id="trainThreshold" class="threshold-value">–</div>
+        </div>
+
+
+        <div class="threshold-col">
+          <div class="threshold-label testing">Testing Model Threshold</div>
+          <div class="threshold-caption">Fusion<sub>test</sub></div>
+          <div id="testThreshold" class="threshold-value">–</div>
+        </div>
+      </section>
+
+
+      <!-- Classification result -->
+      <section class="section classification">
+        <div class="classification-label">Final Decision</div>
+        <div id="classificationValue" class="classification-value">—</div>
+      </section>
+
+
+      <div id="status" class="status"></div>
+    </div>
+  </div>
+
+
+  <script>
+    const runButton = document.getElementById("runButton");
+    const fileInput = document.getElementById("fileInput");
+    const trainThresholdEl = document.getElementById("trainThreshold");
+    const testThresholdEl = document.getElementById("testThreshold");
+    const classificationValueEl = document.getElementById("classificationValue");
+    const statusEl = document.getElementById("status");
+
+
+    function setStatus(msg) {
+      statusEl.textContent = msg || "";
+    }
+
+
+    function setClassification(label) {
+      const text = label ? String(label).toUpperCase() : "—";
+      classificationValueEl.textContent = text;
+      classificationValueEl.classList.remove("legit", "intruder");
+
+
+      if (text.includes("INTRUDER")) {
+        classificationValueEl.classList.add("intruder");
+      } else if (text.includes("LEGIT")) {
+        classificationValueEl.classList.add("legit");
+      }
+      // persist the visible decision so it can be restored on reload
+      try { localStorage.setItem('mode_a_last_decision', text); } catch (e) {}
+    }
+
+
+    function fmtThreshold(val) {
+      if (val === null || val === undefined || isNaN(val)) return "–";
+      // as raw value with 6 decimals, or turn into % if you prefer:
+      return Number(val).toFixed(6);
+    }
+
+
+    async function runClassification() {
+      const file = fileInput.files[0];
+      if (!file) {
+        alert("Please choose a CSV test dataset file.");
+        return;
+      }
+
+
+      runButton.disabled = true;
+      setStatus("Uploading dataset and running model...");
+
+
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+
+
+        // Determine backend URL:
+        // - If this page is served from the Flask server (127.0.0.1:5000) use relative path.
+        // - If served from a dev server (eg. Live Server on :5500) call the backend explicitly.
+        const isSameOriginAsBackend = (location.hostname === '127.0.0.1' && location.port === '5000');
+        const backendBase = isSameOriginAsBackend ? '' : 'http://127.0.0.1:5000';
+
+
+        const res = await fetch(`${backendBase}/predict`, {
+          method: "POST",
+          mode: 'cors',
+          body: fd,
+        });
+
+
+        // If the response is not OK try to show server text (stacktrace or error)
+        if (!res.ok) {
+          let txt = "";
+          try { txt = await res.text(); } catch (e) { /* ignore */ }
+          // Show server error but keep previous displayed values
+          setStatus(`Server error ${res.status}: ${txt || res.statusText}`);
+          return;
+        }
+
+
+        // Try parsing JSON, but handle empty/non-JSON bodies safely
+        let data = null;
+        const contentType = res.headers.get("content-type") || "";
+        if (contentType.includes("application/json") || contentType.includes("text/json")) {
+          try {
+            data = await res.json();
+          } catch (e) {
+            // JSON parse failed even though header said JSON — show status only
+            const txt = await res.text().catch(() => "");
+            setStatus("Malformed JSON response from server");
+            console.error("Failed to parse JSON response:", e, txt);
+            return;
+          }
+        } else {
+          // not JSON — try to read text for diagnostics
+          const txt = await res.text().catch(() => "");
+          // sometimes the backend returns a JSON-like without proper header, try parse
+          try {
+            data = txt ? JSON.parse(txt) : null;
+          } catch (e) {
+            setStatus("Server returned non-JSON response");
+            console.error("Non-JSON response from /predict:", txt);
+            return;
+          }
+        }
+
+
+        // server may return either {ok: False, error: 'msg'} OR a direct payload with 'decision'
+        if (!data) {
+          setStatus("Empty response from server");
+          return;
+        }
+
+
+        if (data.ok === false) {
+          setStatus("Error: " + (data.error || "Unknown error"));
+          return;
+        }
+
+
+        // Normal payload: try to read thresholds and decision
+        const training = data.training_threshold ?? data.AE_train ?? data.IF_train ?? null;
+        const testing  = data.testing_threshold ?? data.Fusion_test ?? data.Fusion_train ?? null;
+
+
+        trainThresholdEl.textContent = fmtThreshold(training);
+        testThresholdEl.textContent  = fmtThreshold(testing);
+
+        // persist thresholds so they can be restored
+        try {
+          if (training !== null && training !== undefined) localStorage.setItem('mode_a_last_trainThreshold', String(training));
+          if (testing !== null && testing !== undefined) localStorage.setItem('mode_a_last_testThreshold', String(testing));
+        } catch (e) {}
+
+
+        const decision = data.result || data.decision || data.classification || null;
+        setClassification(decision || "UNKNOWN");
+
+
+        setStatus("Last run: " + new Date().toLocaleTimeString());
+      } catch (err) {
+        console.error(err);
+        // Network or unexpected error — report status but keep previous values visible
+        setStatus("Request failed: " + err.message);
+      } finally {
+        runButton.disabled = false;
+      }
+    }
+
+
+    runButton.addEventListener("click", runClassification);
+
+    // restore persisted decision and thresholds on load
+    (function restorePersisted(){
+      try {
+        const dec = localStorage.getItem('mode_a_last_decision');
+        if (dec) setClassification(dec);
+        const tTrain = localStorage.getItem('mode_a_last_trainThreshold');
+        const tTest = localStorage.getItem('mode_a_last_testThreshold');
+        if (tTrain !== null) trainThresholdEl.textContent = fmtThreshold(Number(tTrain));
+        if (tTest !== null) testThresholdEl.textContent = fmtThreshold(Number(tTest));
+      } catch (e) { console.error('restore error', e); }
+    })();
+  </script>
+</body>
+</html>
